@@ -28,6 +28,12 @@ TEAM_SCORE_LINE_PATTERN = re.compile(
     r"^\s*(?P<home_team>.+?)\s+(?P<home_score>\d+)\s*[-\u2010\u2011\u2012\u2013\u2014\u2212]\s*(?P<away_team>.+?)\s+(?P<away_score>\d+)\s*$"
 )
 TEAM_CONNECTOR_TOKENS = {"DE", "DEL", "LA", "LAS", "LOS", "EL", "AL", "Y"}
+NO_GAME_LINES = {"NO JUGO", "NO HA JUGADO", "NO HUBO PARTIDO", "SIN PARTIDO",
+                 "DESCANSO", "JORNADA DE DESCANSO", "PARTIDO APLAZADO", "PARTIDO SUSPENDIDO"}
+MATCH_LABEL_RE = re.compile(
+    r"^(?:partido\s+(?:n[.º°o]*\s*)?\d+|\d+\s*[.º°o]*\s+partido|(?:primer|segundo|tercer)\s+partido)(?=\s*[:.\-–—]|$)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -97,14 +103,11 @@ class ChronicleParser:
             heading = lines[0]
             base_warnings.append("parse_error:heading_not_detected")
 
-        pre_result_lines: list[str] = []
         content_lines = list(lines[1:])
-        first_result_index: int | None = None
-        for index, line in enumerate(content_lines):
-            if self._parse_result_line(line) is not None:
-                first_result_index = index
-                break
-            pre_result_lines.append(line)
+        result_spans, unresolved_labels = self._match_result_spans(content_lines)
+        if unresolved_labels:
+            base_warnings.append("parse_error:match_label_without_result")
+        pre_result_lines = content_lines[:result_spans[0][0]] if result_spans else content_lines
 
         competition_lines = list(inline_competition)
         for line in pre_result_lines:
@@ -112,7 +115,15 @@ class ChronicleParser:
                 competition_lines.extend(split_competition_lines(line))
         competition_lines = self._unique_lines(competition_lines)
 
-        if first_result_index is None:
+        if not result_spans:
+            has_match_evidence = any(SCORE_PATTERN.search(line)
+                                     or ROSTER_LINE_RE.match(line)
+                                     or normalize_lookup_key(line).startswith("PARCIALES")
+                                     for line in content_lines)
+            if not unresolved_labels and not has_match_evidence and any(
+                normalize_lookup_key(line) in NO_GAME_LINES for line in content_lines
+            ):
+                base_warnings.append("team_did_not_play")
             return [
                 self._build_chronicle(
                     heading=heading,
@@ -125,34 +136,54 @@ class ChronicleParser:
                 )
             ]
 
-        entry_groups: list[list[str]] = []
-        current_group: list[str] = []
-        for line in content_lines[first_result_index:]:
-            if self._parse_result_line(line) is not None:
-                if current_group:
-                    entry_groups.append(current_group)
-                current_group = [line]
-                continue
-            if current_group:
-                current_group.append(line)
-        if current_group:
-            entry_groups.append(current_group)
-
         parsed_block: list[ParsedChronicle] = []
-        for offset, group in enumerate(entry_groups):
-            result = self._parse_result_line(group[0])
+        for offset, (start, end, result) in enumerate(result_spans):
+            next_start = result_spans[offset + 1][0] if offset + 1 < len(result_spans) else len(content_lines)
             parsed_block.append(
                 self._build_chronicle(
                     heading=heading,
                     competition_lines=competition_lines,
                     result=result,
-                    post_result_lines=group[1:],
-                    source_paragraphs=[lines[0], *pre_result_lines, *group],
+                    post_result_lines=content_lines[end:next_start],
+                    source_paragraphs=[lines[0], *pre_result_lines, *content_lines[start:next_start]],
                     order_index=order_index + offset,
                     base_warnings=base_warnings,
                 )
             )
         return parsed_block
+
+    def _match_result_spans(self, lines: list[str]) -> tuple[list[tuple[int, int, ParsedResult]], bool]:
+        spans: list[tuple[int, int, ParsedResult]] = []
+        unresolved_label = False
+        index = 0
+        while index < len(lines):
+            start = index
+            line = lines[index]
+            label = MATCH_LABEL_RE.match(line)
+            if label:
+                line = line[label.end():].lstrip(" :.-–—")
+                if not line:
+                    index += 1
+                    if index == len(lines):
+                        unresolved_label = True
+                        break
+                    line = lines[index]
+
+            result = self._parse_result_line(line)
+            end = index + 1
+            if result is None and index + 2 < len(lines) and SCORE_PATTERN.fullmatch(lines[index + 1]):
+                candidate = self._parse_result_line(" ".join((line, lines[index + 1], lines[index + 2])))
+                if candidate is not None and candidate.basket_is_home is not None:
+                    result, end = candidate, index + 3
+            if result is not None:
+                spans.append((start, end, result))
+                index = end
+            else:
+                unresolved_label |= label is not None and (
+                    label.end() == len(lines[start]) or any(char.isdigit() for char in label.group())
+                )
+                index = start + 1
+        return spans, unresolved_label
 
     def _build_chronicle(
         self,
@@ -169,6 +200,12 @@ class ChronicleParser:
 
         partial_lines = [line for line in post_result_lines if normalize_lookup_key(line).startswith("PARCIALES")]
         partials = self._parse_partials(partial_lines[0]) if partial_lines else []
+        roster_count = sum(
+            match.group("label").upper().startswith("JUGADOR")
+            for line in post_result_lines if (match := ROSTER_LINE_RE.match(line))
+        )
+        if len(partial_lines) > 1 and roster_count > 1:
+            warnings.append("parse_error:ambiguous_match_boundary")
 
         player_lines: list[str] = []
         body_paragraphs: list[str] = []

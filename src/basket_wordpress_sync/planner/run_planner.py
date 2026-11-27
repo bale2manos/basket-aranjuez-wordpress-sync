@@ -29,7 +29,8 @@ class DryRunPlanner:
             for chronicle in chronicles
             if not matches_target_section(section, chronicle_section=chronicle.section, heading=chronicle.raw_heading)
         ]
-        updates, mapping_errors = self.mapper.map_section(section, relevant)
+        played = [chronicle for chronicle in relevant if "team_did_not_play" not in chronicle.warnings]
+        updates, mapping_errors = self.mapper.map_section(section, played)
 
         matched_names = {item.team_config.web_block_name for item in updates}
         deletions = [

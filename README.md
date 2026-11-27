@@ -50,11 +50,11 @@ El resumen indica que equipos se actualizaran, cuales faltan y que bloques perte
 - Cada bloque se localiza por su nombre o un alias especifico de la plantilla.
 - Los nombres del marcador se muestran como Basket Aranjuez para el club; los rivales conservan sus siglas y letras en mayusculas.
 - Senior y las demas categorias tienen cuatro periodos ordinarios; Alevin tiene seis. Si el Word incluye una prorroga, se conserva y se anade su columna PR cuando falta. Los datos ausentes se representan con guiones, tambien en una columna de prorroga conservada de la jornada anterior.
-- En equipos con varios partidos se reutilizan los bloques existentes o se crean los que faltan sin copiar el patrocinador. Si sobra un partido de la jornada anterior, se retiran sus elementos completos. Si no se puede aislar un bloque con seguridad, se registra el error y se bloquea el guardado de la seccion.
+- El dry-run indica cuantos partidos se han detectado por equipo. Para una doble jornada, escribe un marcador completo por partido; puedes preceder el segundo de `Partido 2:`. Cada partido conserva su marcador, plantilla y cronica propios. Si se detecta un segundo partido pero no se puede leer su marcador, se bloquea la actualizacion para que no se mezclen.
 - El tanteo ganador de cada periodo se pone en negrita. Un empate no destaca ninguno.
 - El roster se actualiza con las jugadoras y jugadores del Word. Si el documento no trae entrenadores, se conservan los del roster anterior; no se arrastran nombres de jugadores antiguos.
 - Las fotos sustituyen el recurso del espacio de foto del equipo; nunca se anade un widget nuevo ni se modifica la foto del patrocinador. Si falta foto, se usa el escudo existente y se reutiliza, incluso si WordPress le ha puesto un sufijo numerico.
-- Los equipos ausentes se eliminan con todos sus contenedores relacionados, no solo vaciando el titulo.
+- Los equipos ausentes o indicados en el Word como `Jornada de descanso` se eliminan con todos sus contenedores relacionados, no solo vaciando el titulo. Si la app no puede confirmar que el bloque a retirar es el correcto, no guarda la seccion.
 - Un fallo durante la seccion bloquea su guardado, para facilitar la revision.
 
 ## Configuracion y archivos

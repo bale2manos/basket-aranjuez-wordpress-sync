@@ -168,7 +168,7 @@ class LocalBrowserLayoutTests(unittest.TestCase):
     def tearDown(self):
         self.page.close()
 
-    def install(self, period_counts, *, grid=False, photos=None):
+    def install(self, period_counts, *, grid=False, photos=None, shared=False, duplicate_heading=False):
         def h(id, title):
             return {"id": id, "elType": "widget", "widgetType": "heading", "settings": {"title": title}}
         def row(id, children):
@@ -182,6 +182,8 @@ class LocalBrowserLayoutTests(unittest.TestCase):
                 models.append(row(p+side+"Row", [h(p+side+"name", side)] + [h(p+side+str(j), "9") for j in range(1,count+1)]))
             models.extend({"id": p+k, "elType": "widget", "widgetType": "text-editor", "settings": {"editor": text}} for k,text in (("roster","JUGADORAS: original"),("body","Cronica original")))
         models.append(h("next", "Alevin Masculino Negro"))
+        if duplicate_heading:
+            models.append(h("duplicate", "Alevin Femenino Rubiocar"))
         if photos:
             for sibling, items in photos.items():
                 index = next(i for i, model in enumerate(models) if model["id"] == sibling)
@@ -190,12 +192,41 @@ class LocalBrowserLayoutTests(unittest.TestCase):
             for model in models:
                 if model["id"].endswith(("labels", "homeRow", "awayRow")):
                     model["settings"].update(container_type="grid", grid_columns_grid={"unit": "fr", "size": len(model["elements"])})
+        if shared:
+            models[0]["fixtureStyle"] = models[-1]["fixtureStyle"] = "width:400px"
+            models = [{"id": "shared", "elType": "container", "elements": models}]
         self.page.evaluate("models => window.installEditor(models)", models)
         preview = SimpleNamespace(root=lambda: self.page, locator=self.page.locator, page=self.page)
-        anchor = TeamSectionAnchor(preview, "Alevin Femenino Rubiocar", self.page.locator('[data-id="team"]'), self.page.locator('main'), {})
+        anchor = TeamSectionAnchor(preview, "Alevin Femenino Rubiocar", self.page.locator('[data-id="team"]'), self.page.locator('main'), {},
+                                   boundary_keys=["ALEVIN FEMENINO RUBIOCAR", "ALEVIN MASCULINO NEGRO"])
         anchor._prime_widget_catalog()
         anchor._set_current_widget_by_data_id("team")
         return anchor
+
+    def test_second_match_is_inserted_before_next_team_in_shared_wrapper(self):
+        anchor = self.install([4], shared=True)
+        matches = anchor.prepare_match_layout([4, 4])
+        self.assertEqual(len(matches), 2)
+        for i, match in enumerate(matches):
+            match.replace_text_widget("chronicle_text", f"<p>Relato {i}</p>")
+            self.assertEqual(match.field_locator("chronicle_text").inner_text(), f"<p>Relato {i}</p>")
+        self.assertEqual(self.page.locator('[data-id="shared"] > .basket-sync-match + [data-id="next"]').count(), 1)
+        self.assertEqual(self.page.locator('[data-id="next"]').inner_text(), "Alevin Masculino Negro")
+
+    def test_absent_team_is_removed_entirely_from_shared_wrapper(self):
+        anchor = self.install([6], shared=True, photos={"m0labels": [self.image_model("team-photo")]})
+        anchor = TeamSectionAnchor.locate(anchor.preview, "Alevín Femenino Rubiocar", {},
+                                          boundary_texts=["Alevin Femenino Rubiocar", "Alevin Masculino Negro"],
+                                          expected_order=2, exact_heading=True)
+        anchor.strict_fields = True
+        self.assertTrue(anchor.remove_entire_block())
+        self.assertEqual(self.page.locator('[data-id="shared"] > [data-id]').evaluate_all("nodes => nodes.map(n => n.dataset.id)"), ["next"])
+
+    def test_exact_deletion_lookup_rejects_duplicate_headings(self):
+        anchor = self.install([6], duplicate_heading=True)
+        with self.assertRaisesRegex(LookupError, "hay 2"):
+            TeamSectionAnchor.locate(anchor.preview, "Alevin Femenino Rubiocar", {}, exact_heading=True)
+        self.assertEqual(self.page.locator('[data-id="team"], [data-id="duplicate"]').count(), 2)
 
     @staticmethod
     def image_model(widget_id, *, marked=False):
@@ -340,18 +371,7 @@ class LocalBrowserLayoutTests(unittest.TestCase):
             }""", {"id": target, "title": value})
             return 1
 
-        def write_body(anchor, adapter, field, *, paragraphs, players_text):
-            self.assertEqual(field, "chronicle_text")
-            target = anchor._structured_field_widgets()[field]["dataId"]
-            self.page.evaluate("""async ({id, editor}) => {
-              const root = window.elementor.documents.getCurrent().container;
-              const find = n => n.id === id ? n : n.children.map(find).find(Boolean);
-              await window.$e.run('document/elements/settings', {container: find(root), settings: {editor}});
-            }""", {"id": target, "editor": "\n".join(paragraphs)})
-            return 1
-
         service._safe_header_update = write_header
-        service._safe_text_update = write_body
         teams = games = overtimes = doubles = 0
         for section in dict.fromkeys(t.section for t in settings.teams):
             plan = DryRunPlanner(settings.teams).build_plan(section, chronicles)
@@ -369,10 +389,12 @@ class LocalBrowserLayoutTests(unittest.TestCase):
                     self.assertEqual(text("home_team"), format_team_display(match.home_team))
                     self.assertEqual(text("away_team"), format_team_display(match.away_team))
                     self.assertEqual(text("score"), f"{match.home_score} - {match.away_score}")
-                    self.assertEqual(text("players_text"), "JUGADORAS: original")
-                    wanted_body = "\n".join(p for p in match.body_paragraphs if p and p.strip()) or "-"
-                    body_id = fields["chronicle_text"]["dataId"]
-                    self.assertEqual(self.page.locator(f'[data-id="{body_id}"]').text_content(), wanted_body)
+                    adapter = TextEditorWidgetAdapter(None)
+                    wanted_players = (adapter.compose_html(paragraphs=[], players_text=match.players_text)
+                                      if match.players_text else "JUGADORAS: original")
+                    self.assertEqual(text("players_text"), wanted_players)
+                    wanted_body = [p for p in match.body_paragraphs if p and p.strip()] or ["-"]
+                    self.assertEqual(text("chronicle_text"), adapter.compose_html(paragraphs=wanted_body))
                     for i, partial in enumerate(match.partials, 1):
                         home, away, _ = service._period_display_values(partial)
                         self.assertEqual(text(f"home_period_{i}"), home)

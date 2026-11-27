@@ -542,12 +542,12 @@ def _format_plan_summary(section: str, settings, plan, chronicles: list) -> str:
 
     lines = [
         f"Entrada objetivo: {section}",
-        f"Equipos detectados en Word: {len(relevant)}",
+        f"Partidos o bloques detectados en Word: {len(relevant)}",
         f"Equipos esperados en config: {len(section_teams)}",
         "Equipos a actualizar:",
     ]
     if plan.updates:
-        lines.extend(f"- {item.team_config.web_block_name}" for item in plan.updates)
+        lines.extend(f"- {item.team_config.web_block_name}: {len(item.all_chronicles)} partido(s)" for item in plan.updates)
     else:
         lines.append("- ninguno")
     lines.append("")

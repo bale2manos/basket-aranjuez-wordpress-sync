@@ -153,6 +153,7 @@ class TeamSectionAnchor:
         expected_order: int | None = None,
         strict_expected_order: bool = False,
         allow_order_without_heading_match: bool = False,
+        exact_heading: bool = False,
     ) -> "TeamSectionAnchor":
         root = preview.root()
         preview_section = selectors.get("preview") or {}
@@ -197,6 +198,17 @@ class TeamSectionAnchor:
             anchor._prime_widget_catalog()
             anchor._set_current_widget_by_data_id(data_id)
             return anchor
+
+        if exact_heading:
+            probe = cls(preview, candidate_headings[0], preview.locator(".elementor-widget-heading").first,
+                        None, {}, boundary_keys=boundary_keys)
+            probe._prime_widget_catalog()
+            keys = {normalize_lookup_key(name) for name in candidate_headings}
+            matches = [item for item in probe.widget_catalog if item["type"] == "heading"
+                       and normalize_lookup_key(item["text"]) in keys and item["dataId"]]
+            if len(matches) != 1:
+                raise LookupError(f"Se esperaba una cabecera exacta para '{candidate_headings[0]}'; hay {len(matches)}.")
+            return build_anchor(matches[0]["dataId"], candidate_headings[0])
 
         if expected_order is not None:
             ordered_heading = _find_ordered_team_anchor(preview, expected_order)
@@ -324,30 +336,39 @@ class TeamSectionAnchor:
         if getattr(self, "strict_fields", False):
             anchor_ids = [str(item.get("dataId") or "") for item in self._team_anchor_widgets()]
             heading_id = self._data_id_for_locator(self.heading_locator)
+            block_ids = [item["dataId"] for item in self._block_widgets() if item["dataId"]]
             removed = self.preview.page.evaluate(
-                """({headingId, anchorIds}) => {
+                """({headingId, anchorIds, blockIds}) => {
                   const operation = async () => {
                     const root = window.elementor?.documents?.getCurrent?.()?.container;
                     if (!root || !window.$e) throw new Error('Elementor no esta preparado');
                     const contains = (node, id) => node.id === id || (node.children || []).some(child => contains(child, id));
-                    const children = [...root.children];
-                    const start = children.findIndex(node => contains(node, headingId));
+                    const otherAnchors = anchorIds.filter(id => id !== headingId);
+                    let children = [...root.children];
+                    let start = children.findIndex(node => contains(node, headingId));
                     if (start < 0) throw new Error('No se encuentra el inicio estructural del equipo');
-                    const anchorsInStart = anchorIds.filter(id => contains(children[start], id));
-                    if (anchorsInStart.length !== 1) throw new Error('Varios equipos comparten un contenedor; no se elimina');
-                    let end = children.findIndex((node, index) => index > start && anchorIds.some(id => contains(node, id)));
+                    // A shared wrapper is never removed; find the siblings inside it.
+                    while (otherAnchors.some(id => contains(children[start], id))) {
+                      children = [...children[start].children];
+                      start = children.findIndex(node => contains(node, headingId));
+                      if (start < 0) throw new Error('No se puede aislar el equipo en su contenedor');
+                    }
+                    let end = children.findIndex((node, index) => index > start && otherAnchors.some(id => contains(node, id)));
                     if (end < 0) end = children.length;
                     const targets = children.slice(start, end);
+                    if (blockIds.some(id => !targets.some(target => contains(target, id)))) {
+                      throw new Error('Quedarian widgets del equipo fuera de los contenedores a eliminar');
+                    }
                     for (const container of targets.reverse()) {
                       await window.$e.run('document/elements/delete', {container});
                     }
-                    const remains = root.children.some(node => targets.some(target => target.id === node.id));
+                    const remains = targets.some(target => contains(root, target.id));
                     if (remains) throw new Error('Elementor conserva contenedores del equipo');
                     return targets.length > 0;
                   };
                   return Promise.race([operation(), new Promise((_, reject) => setTimeout(() => reject(new Error('No se confirma la eliminacion en 15 segundos')), 15000))]);
                 }""",
-                {"headingId": heading_id, "anchorIds": anchor_ids},
+                {"headingId": heading_id, "anchorIds": anchor_ids, "blockIds": block_ids},
             )
             if removed:
                 self.preview.page.wait_for_timeout(500)
@@ -696,7 +717,10 @@ class TeamSectionAnchor:
 
     def _team_anchor_widgets(self) -> list[dict[str, Any]]:
         self._prime_widget_catalog()
-        anchors = [item for item in self.widget_catalog if _is_team_anchor_candidate(item)]
+        keys = set(self.boundary_keys)
+        anchors = [item for item in self.widget_catalog if item["type"] == "heading" and (
+            normalize_lookup_key(item["text"]) in keys or _is_team_anchor_candidate(item)
+        )]
         anchors.sort(key=lambda entry: (entry["y"], entry["x"]))
         return anchors
 

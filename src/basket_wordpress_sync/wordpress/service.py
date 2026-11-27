@@ -594,6 +594,10 @@ class ElementorUpdateService:
         deletion: DeletionPlan,
     ) -> int:
         team_config = deletion.team_config
+        if deletion.delete_mode == "skip_and_warn":
+            raise SkipBlockUpdate(
+                f"Se omite '{team_config.web_block_name}' porque la estrategia configurada es skip_and_warn."
+            )
         anchor_candidates = [
             team_config.web_block_name,
             team_config.web_block_name.upper(),
@@ -608,17 +612,14 @@ class ElementorUpdateService:
                 boundary_texts=section_boundary_texts,
                 expected_order=team_config.expected_order,
                 strict_expected_order=False,
-                allow_order_without_heading_match=not bool(team_config.match_rules),
+                allow_order_without_heading_match=False,
+                exact_heading=bool(team_config.match_rules),
             )
         except LookupError as exc:
-            raise SkipBlockUpdate(
-                f"Se omite la limpieza de '{team_config.web_block_name}' porque no existe un bloque ancla inequívoco."
+            raise LookupError(
+                f"No se ha podido confirmar la retirada de '{team_config.web_block_name}': {exc}"
             ) from exc
 
-        if deletion.delete_mode == "skip_and_warn":
-            raise SkipBlockUpdate(
-                f"Se omite '{team_config.web_block_name}' porque la estrategia configurada es skip_and_warn."
-            )
         if deletion.delete_mode == "remove_widget_or_container":
             anchor.strict_fields = bool(team_config.match_rules)
             try:
@@ -984,7 +985,7 @@ class ElementorUpdateService:
             if team.section != section:
                 continue
             texts.append(team.web_block_name)
-            texts.extend(team.heading_aliases)
+            texts.extend(team.anchor_aliases if getattr(team, "match_rules", []) else team.heading_aliases)
         return texts
 
 

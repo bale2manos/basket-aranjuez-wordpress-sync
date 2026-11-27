@@ -1,7 +1,7 @@
 """Conservative structural operations on native Elementor match widgets.
 
-Text is still edited through the widget panel. These operations only clone or
-remove scoped native elements; they never replace a post's HTML/data document.
+These operations only clone or remove scoped native elements. They never
+replace a post's HTML/data document.
 """
 from __future__ import annotations
 
@@ -25,14 +25,17 @@ def reconcile_match_layout(anchor, matches, period_counts: list[int]) -> bool:
         return False
     return bool(anchor.preview.page.evaluate(RECONCILE_SCRIPT, {
         "matches": payload, "periodCounts": period_counts, "protectedIds": sorted(metadata_ids),
+        "otherAnchorIds": [str(item["dataId"]) for item in anchor._team_anchor_widgets()
+                           if str(item["dataId"]) not in metadata_ids],
     }))
 
 
-RECONCILE_SCRIPT = r"""async ({matches, periodCounts, protectedIds}) => {
+RECONCILE_SCRIPT = r"""async ({matches, periodCounts, protectedIds, otherAnchorIds}) => {
   const root = window.elementor?.documents?.getCurrent?.()?.container;
   if (!root || !window.$e) throw new Error('Elementor no esta preparado');
   const find = (node, id) => node.id === id ? node : (node.children || []).map(n => find(n, id)).find(Boolean);
   const widgetIds = node => node.model?.get('elType') === 'widget' ? [node.id] : (node.children || []).flatMap(widgetIds);
+  const otherTeamInside = node => widgetIds(node).some(id => otherAnchorIds.includes(id));
   const clean = model => {
     const data = JSON.parse(JSON.stringify(model));
     const visit = item => { delete item.id; (item.elements || []).forEach(visit); };
@@ -85,6 +88,19 @@ RECONCILE_SCRIPT = r"""async ({matches, periodCounts, protectedIds}) => {
     homeName: cloneWidget(source.table_home_name), awayName: cloneWidget(source.table_away_name),
     roster: copy(source.players_text), body: copy(source.chronicle_text),
   };
+  // Insert inside a shared flex wrapper if climbing further would pass the next team.
+  let insertionNode;
+  if (periodCounts.length > matches.length) {
+    insertionNode = find(root, matches.at(-1).fields.chronicle_text);
+    if (!insertionNode?.parent) throw new Error('No hay un punto de insercion seguro para el partido');
+    while (insertionNode.parent !== root && !otherTeamInside(insertionNode.parent)) {
+      insertionNode = insertionNode.parent;
+    }
+    const parent = insertionNode.parent;
+    if (parent !== root && parent.model?.get('elType') !== 'container') {
+      throw new Error('No se pueden separar los partidos en el contenedor compartido');
+    }
+  }
   // Extra native matches are removed as complete, isolated widget subtrees.
   for (let i = matches.length - 1; i >= periodCounts.length; --i) await deleteTargets(matches[i].remove);
   for (let i = 0; i < Math.min(matches.length, periodCounts.length); ++i) {
@@ -114,15 +130,9 @@ RECONCILE_SCRIPT = r"""async ({matches, periodCounts, protectedIds}) => {
     }
   }
   // Additional games inherit appearance and roster, never the team heading or sponsor.
-  const lastFields = matches[Math.min(matches.length, periodCounts.length) - 1].fields;
-  const lastBody = find(root, lastFields.chronicle_text);
-  if (!lastBody?.parent) throw new Error('No hay un punto de insercion seguro para el partido');
-  // Legacy columns cannot contain flex containers. Insert after the enclosing
-  // top-level section instead; this also avoids narrowing the new scoreboard.
-  let insertionNode = lastBody;
-  while (insertionNode.parent && insertionNode.parent !== root) insertionNode = insertionNode.parent;
-  if (insertionNode.parent !== root) throw new Error('La cronica no pertenece al documento actual');
-  let insertion = root.children.findIndex(n => n.id === insertionNode.id) + 1;
+  if (!insertionNode) return true;
+  const parent = insertionNode.parent;
+  let insertion = parent.children.findIndex(n => n.id === insertionNode.id) + 1;
   for (let i = matches.length; i < periodCounts.length; ++i) {
     const count = periodCounts[i];
     const model = {elType: 'container', settings: {content_width: 'full', flex_direction: 'column', _css_classes: 'basket-sync-match'}, elements: [
@@ -132,7 +142,7 @@ RECONCILE_SCRIPT = r"""async ({matches, periodCounts, protectedIds}) => {
       row([models.awayName, ...Array.from({length: count}, () => models.away)]),
       models.roster, models.body,
     ]};
-    await create(root, clean(model), insertion++);
+    await create(parent, clean(model), insertion++);
   }
   return true;
 }"""

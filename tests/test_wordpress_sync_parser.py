@@ -15,6 +15,8 @@ for candidate in (ROOT, SRC, USER_SITE):
         sys.path.insert(0, candidate_str)
 
 from basket_wordpress_sync.parser import ChronicleParser
+from basket_wordpress_sync.planner import DryRunPlanner
+from basket_wordpress_sync.settings import load_settings
 
 
 class WordPressSyncParserTests(unittest.TestCase):
@@ -104,6 +106,65 @@ class WordPressSyncParserTests(unittest.TestCase):
             "Jugadoras que remontaron con una gran defensa.",
             "Un partido de dos historias completamente distintas.",
         ])
+
+    def test_weekend_keeps_both_games_under_the_right_team(self) -> None:
+        lines = [
+            "SUB22 MASCULINO", "PLATA - GRUPO 3",
+            "AVANZA MADRID ELITE BASKETBALL 85 - 58 BASKET ARANJUEZ",
+            "JUGADORES: Juan", "Primera cronica Sub22.",
+            "Partido 2: Basket Aranjuez 74 - 55 Revolution",
+            "JUGADORES: Jorge", "Segunda cronica Sub22.",
+            "INFANTIL FEMENINO", "SEGUNDA DIVISIÓN - GRUPO 5",
+            "BASKET ARANJUEZ 65 - 28 FEMENINO HUMANES",
+            "JUGADORAS: Ana", "Primera cronica Infantil.",
+            "2º partido", "Madrid FSM", "45 - 26", "Basket Aranjuez",
+            "JUGADORAS: Elena", "Segunda cronica Infantil.",
+        ]
+        chronicles = ChronicleParser().parse_docx(self._create_docx(lines))
+        planner = DryRunPlanner(load_settings(ROOT, season="2026-27").teams)
+        for section, team_name, scores, text in (
+            ("sub22", "Sub 22 Masculino A", [(85, 58), (74, 55)], "Sub22"),
+            ("infantil_femenino", "Infantil Femenino 2º año Negro", [(65, 28), (45, 26)], "Infantil"),
+        ):
+            with self.subTest(section=section):
+                plan = planner.build_plan(section, chronicles)
+                self.assertFalse(plan.errors)
+                self.assertEqual(len(plan.updates), 1)
+                self.assertEqual(plan.updates[0].team_config.web_block_name, team_name)
+                matches = plan.updates[0].all_chronicles
+                self.assertEqual([(m.home_score, m.away_score) for m in matches], scores)
+                self.assertEqual([m.body_paragraphs for m in matches],
+                                 [[f"Primera cronica {text}."], [f"Segunda cronica {text}."]])
+                self.assertNotEqual(matches[0].players_text, matches[1].players_text)
+
+    def test_unreadable_second_match_is_an_error_instead_of_merging(self) -> None:
+        chronicles = ChronicleParser().parse_docx(self._create_docx([
+            "SUB22 MASCULINO", "PLATA - GRUPO 3", "BASKET ARANJUEZ 40 - 30 CB RIVAL",
+            "Una cronica.", "Partido 2:", "Marcador ilegible", "Segunda cronica.",
+        ]))
+        plan = DryRunPlanner(load_settings(ROOT, season="2026-27").teams).build_plan("sub22", chronicles)
+        self.assertTrue(any(event.level == "error" and event.code == "parse_error" for event in plan.errors))
+
+    def test_alevin_with_explicit_rest_or_postponement_goes_to_deletions(self) -> None:
+        chronicles = ChronicleParser().parse_docx(self._create_docx([
+            "ALEVÍN MASCULINO SEGUNDO AÑO", "GRUPO 12", "Jornada de descanso.",
+            "ALEVÍN MASCULINO SEGUNDO AÑO", "GRUPO 8", "Partido aplazado.",
+            "ALEVÍN MASCULINO PRIMER AÑO", "GRUPO 6", "ARISTOS A 86 - 44 BASKET ARANJUEZ",
+        ]))
+        plan = DryRunPlanner(load_settings(ROOT, season="2026-27").teams,
+                             delete_mode="remove_widget_or_container").build_plan("alevin", chronicles)
+        self.assertEqual([u.team_config.web_block_name for u in plan.updates], ["Alevín Masculino 1º año"])
+        self.assertFalse(any(event.level == "error" for event in plan.errors))
+        self.assertIn("Alevín Masculino 2º año CAS", [d.team_config.web_block_name for d in plan.deletions])
+        self.assertIn("Alevín Masculino 2º año Negro", [d.team_config.web_block_name for d in plan.deletions])
+
+    def test_unreadable_score_is_not_treated_as_a_rest_week(self) -> None:
+        chronicles = ChronicleParser().parse_docx(self._create_docx([
+            "ALEVÍN MASCULINO SEGUNDO AÑO", "GRUPO 12",
+            "Marcador incompleto", "JUGADORES: Juan", "Descanso.",
+        ]))
+        self.assertNotIn("team_did_not_play", chronicles[0].warnings)
+        self.assertIn("missing_result", chronicles[0].warnings)
 
     def test_parser_marks_incomplete_blocks(self) -> None:
         path = self._create_docx(
